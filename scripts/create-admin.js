@@ -81,21 +81,34 @@ function promptSecret(question) {
 }
 
 async function run() {
+  const productionMode = process.argv.includes("--production");
+
   if (process.argv.includes("--help")) {
     console.log("Use `npm run admin:create` with NODE_ENV=development or test and KARYLOAD_ADMIN_SETUP=YES.");
     console.log("The command shows the database host/name, requires an exact database-name confirmation, and hides password input.");
+    console.log("For Render production, use `npm run admin:create:production` with NODE_ENV=production and KARYLOAD_ADMIN_SETUP=I_CONFIRM_PRODUCTION.");
+    console.log("Production requires additional database and action confirmations; it only creates or resets active ADMIN accounts.");
     console.log("Admin login is email-only; no phone number is requested.");
     return;
   }
 
-  if (!["development", "test"].includes(process.env.NODE_ENV)) {
-    throw new Error("Refusing admin provisioning unless NODE_ENV is development or test.");
-  }
-  if (process.env.KARYLOAD_ADMIN_SETUP !== "YES") {
-    throw new Error("Set KARYLOAD_ADMIN_SETUP=YES only after confirming MONGODB_URI targets a development/test database.");
+  if (productionMode) {
+    if (process.env.NODE_ENV !== "production") {
+      throw new Error("Production admin setup requires NODE_ENV=production.");
+    }
+    if (process.env.KARYLOAD_ADMIN_SETUP !== "I_CONFIRM_PRODUCTION") {
+      throw new Error("For Render production only, set KARYLOAD_ADMIN_SETUP=I_CONFIRM_PRODUCTION in the shell command.");
+    }
+  } else {
+    if (!["development", "test"].includes(process.env.NODE_ENV)) {
+      throw new Error("Refusing admin provisioning unless NODE_ENV is development or test.");
+    }
+    if (process.env.KARYLOAD_ADMIN_SETUP !== "YES") {
+      throw new Error("Set KARYLOAD_ADMIN_SETUP=YES only after confirming MONGODB_URI targets a development/test database.");
+    }
   }
   if (!process.env.MONGODB_URI) {
-    throw new Error("MONGODB_URI is required. Configure backend/.env for a development/test database.");
+    throw new Error("MONGODB_URI is required.");
   }
   if (!process.env.JWT_SECRET) {
     throw new Error("JWT_SECRET is required for admin login.");
@@ -106,30 +119,51 @@ async function run() {
     throw new Error("Run this command directly in a terminal; it requires interactive confirmations.");
   }
   console.log(`Target database: ${target.label}`);
-  const confirmedDatabase = await promptLine(`Type "${target.database}" to confirm this development/test database: `);
+  const environment = productionMode ? "production" : "development/test";
+  const confirmedDatabase = await promptLine(`Type "${target.database}" to confirm this ${environment} database: `);
   if (confirmedDatabase !== target.database) throw new Error("Database confirmation did not match; no account was created.");
 
-  const fullName = await promptLine("Admin full name: ");
-  const emailInput = await promptLine("Admin email: ");
-  if (fullName.length < 2 || fullName.length > 120) {
-    throw new Error("Full name must be between 2 and 120 characters.");
+  if (productionMode) {
+    const confirmation = await promptLine('Type "CREATE OR RESET PRODUCTION ADMIN" to continue: ');
+    if (confirmation !== "CREATE OR RESET PRODUCTION ADMIN") {
+      throw new Error("Production confirmation did not match; no account was changed.");
+    }
   }
+
+  const emailInput = await promptLine("Admin email: ");
   const email = emailInput ? emailInput.toLowerCase() : undefined;
   if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("Enter a valid email address.");
   }
+  if (productionMode) {
+    const confirmedEmail = (await promptLine("Confirm admin email: ")).toLowerCase();
+    if (confirmedEmail !== email) throw new Error("Email confirmation did not match; no account was changed.");
+  }
 
   await connectDB();
   try {
-    const existingUser = await User.findOne({ email }).select("role");
+    const existingUser = await User.findOne({ email }).select("role isActive");
     if (existingUser) {
-      if (existingUser.role === "ADMIN") {
+      if (existingUser.role !== "ADMIN") {
+        throw new Error(`That email already belongs to a ${existingUser.role} account; refusing to promote it.`);
+      }
+      if (productionMode && existingUser.isActive !== true) {
+        throw new Error("That admin account is inactive; refusing to change its password.");
+      }
+      if (!productionMode) {
         console.log("An admin account already exists for that email. No changes were made.");
         return;
       }
-      throw new Error(`That email already belongs to a ${existingUser.role} account; refusing to promote it.`);
+      const resetConfirmation = await promptLine('Type "RESET ADMIN PASSWORD" to replace this account password: ');
+      if (resetConfirmation !== "RESET ADMIN PASSWORD") {
+        throw new Error("Password reset confirmation did not match; no account was changed.");
+      }
     }
 
+    const fullName = existingUser ? undefined : await promptLine("Admin full name: ");
+    if (!existingUser && (fullName.length < 2 || fullName.length > 120)) {
+      throw new Error("Full name must be between 2 and 120 characters.");
+    }
     const password = await promptSecret("Admin password (hidden; minimum 12 characters): ");
     const passwordConfirmation = await promptSecret("Confirm admin password: ");
     if (password !== passwordConfirmation) throw new Error("Passwords do not match.");
@@ -138,14 +172,20 @@ async function run() {
     }
 
     const passwordHash = await bcrypt.hash(password, 12);
-    await User.create({
-      fullName,
-      email,
-      passwordHash,
-      role: "ADMIN",
-      isActive: true
-    });
-    console.log(`Admin account created for ${email}. Use that email to sign in.`);
+    if (existingUser) {
+      existingUser.passwordHash = passwordHash;
+      await existingUser.save();
+      console.log("Admin password reset. Sign in using the confirmed email and new password.");
+    } else {
+      await User.create({
+        fullName,
+        email,
+        passwordHash,
+        role: "ADMIN",
+        isActive: true
+      });
+      console.log(`Admin account created for ${email}. Use that email to sign in.`);
+    }
   } finally {
     await mongoose.disconnect();
   }
