@@ -1,7 +1,7 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 
-module.exports = async function auth(req, res, next) {
+async function authenticate(req, res, next, allowUnverifiedPhone = false) {
   try {
     const header = req.headers.authorization;
     if (!header || !header.startsWith("Bearer ")) {
@@ -19,7 +19,7 @@ module.exports = async function auth(req, res, next) {
     if ((decoded.tokenVersion || 0) !== (user.tokenVersion || 0)) {
       return res.status(401).json({ error: "UNAUTHORIZED", message: "Session expired; sign in again" });
     }
-    if (!user.phoneVerified && ["SENDER", "TRANSPORTER"].includes(user.role)) {
+    if (!allowUnverifiedPhone && !user.phoneVerified && ["SENDER", "TRANSPORTER"].includes(user.role)) {
       return res.status(403).json({ error: "PHONE_NOT_VERIFIED", message: "Verify your phone number to continue" });
     }
     req.user = user;
@@ -31,3 +31,6 @@ module.exports = async function auth(req, res, next) {
     next(error);
   }
 };
+
+module.exports = authenticate;
+module.exports.allowUnverifiedPhone = (req, res, next) => authenticate(req, res, next, true);

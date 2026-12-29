@@ -223,29 +223,11 @@ exports.login = async (req, res, next) => {
     if (!user || !user.isActive || !(await bcrypt.compare(input.password, user.passwordHash))) {
       return res.status(401).json({ error: "INVALID_CREDENTIALS", message: "Phone or password is incorrect" });
     }
-    if (!user.phoneVerified && ["SENDER", "TRANSPORTER"].includes(user.role)) {
-      const otp = String(crypto.randomInt(100000, 1000000));
-      let delivery;
-      try {
-        delivery = await sendPhoneOtp(user.phone, otp);
-      } catch (error) {
-        if (isPhoneDeliveryError(error)) return respondWithPhoneDeliveryError(res, user, error);
-        throw error;
-      }
-      user.phoneOtpHash = otpHash(otp);
-      user.phoneOtpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
-      await user.save();
-      return res.status(403).json({
-        error: "PHONE_NOT_VERIFIED",
-        message: delivery.deliveryMode === "development"
-          ? "Enter the development code printed in the backend terminal."
-          : "A new verification code was sent to your phone.",
-        phone: user.phone,
-        verificationToken: signPhoneVerificationToken(user),
-        deliveryMode: delivery.deliveryMode
-      });
-    }
-    res.json({ token: signToken(user), user: publicUser(user) });
+    res.json({
+      token: signToken(user),
+      user: publicUser(user),
+      phoneVerificationRequired: !user.phoneVerified && ["SENDER", "TRANSPORTER"].includes(user.role)
+    });
   } catch (error) {
     if (error.name === "ZodError") error.statusCode = 400;
     next(error);

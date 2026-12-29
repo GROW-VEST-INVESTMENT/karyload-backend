@@ -26,6 +26,15 @@ const walletBalanceSchema = new mongoose.Schema({
   lockedBalance: { type: Number, default: 0, min: 0 }
 }, { _id: false });
 
+const payoutRecipientSchema = new mongoose.Schema({
+  recipientCode: { type: String, required: true },
+  bankCode: { type: String, required: true },
+  bankName: { type: String, required: true },
+  accountName: { type: String, required: true },
+  accountNumberLast4: { type: String, required: true, match: /^\d{4}$/ },
+  verifiedAt: { type: Date, required: true }
+}, { _id: false });
+
 const userSchema = new mongoose.Schema({
   fullName: { type: String, required: true, trim: true, maxlength: 120 },
   email: { type: String, trim: true, lowercase: true, maxlength: 254, unique: true, sparse: true },
@@ -47,6 +56,7 @@ const userSchema = new mongoose.Schema({
   privacyAlias: { type: String, unique: true, sparse: true },
   kyc: { type: kycSchema, default: () => ({}) },
   walletBalances: { type: [walletBalanceSchema], default: [] },
+  payoutRecipient: { type: payoutRecipientSchema, select: false },
   availableBalance: { type: Number, default: 0, min: 0 },
   lockedBalance: { type: Number, default: 0, min: 0 },
   isActive: { type: Boolean, default: true }

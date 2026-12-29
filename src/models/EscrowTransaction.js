@@ -4,7 +4,7 @@ const escrowTransactionSchema = new mongoose.Schema({
   waybill: { type: mongoose.Schema.Types.ObjectId, ref: "Waybill", required: true, index: true },
   transporter: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   sender: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-  provider: { type: String, enum: ["PAYSTACK", "FLUTTERWAVE"], required: true },
+  provider: { type: String, enum: ["PAYSTACK", "FLUTTERWAVE", "WALLET"], required: true },
   providerReference: { type: String, required: true, unique: true, index: true },
   amount: { type: Number, required: true, min: 0 },
   currency: { type: String, required: true, uppercase: true },

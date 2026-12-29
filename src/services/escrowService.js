@@ -1,7 +1,9 @@
 const mongoose = require("mongoose");
+const crypto = require("crypto");
 const User = require("../models/User");
 const Waybill = require("../models/Waybill");
 const EscrowTransaction = require("../models/EscrowTransaction");
+const WalletTransaction = require("../models/WalletTransaction");
 const { creditAvailableBalance } = require("./walletService");
 
 function commissionPercent() {
@@ -73,6 +75,15 @@ async function releaseMobilization(waybillId, transporterId, actorId) {
           { account: "PLATFORM", direction: "CREDIT", amount: roundMoney(commission * 0.30) }
         ]
       }], { session });
+      await WalletTransaction.create([{
+        user: transporterId,
+        type: "ESCROW_EARNING",
+        reference: `KL-EARN-MOB-${crypto.randomBytes(12).toString("hex")}`,
+        waybill: waybill._id,
+        amount: netMobilization,
+        currency: waybill.currency,
+        state: "COMPLETED"
+      }], { session });
       result = { netMobilization, grossMobilization, commission: roundMoney(commission * 0.30) };
     });
     return result;
@@ -131,6 +142,15 @@ async function releaseFinal(waybillId, transporterId, actorId) {
           { account: "TRANSPORTER", direction: "CREDIT", amount: netFinal },
           { account: "PLATFORM", direction: "CREDIT", amount: roundMoney(commission * 0.70) }
         ]
+      }], { session });
+      await WalletTransaction.create([{
+        user: transporterId,
+        type: "ESCROW_EARNING",
+        reference: `KL-EARN-FINAL-${crypto.randomBytes(12).toString("hex")}`,
+        waybill: waybill._id,
+        amount: netFinal,
+        currency: waybill.currency,
+        state: "COMPLETED"
       }], { session });
       result = { netFinal, grossFinal, commission: roundMoney(commission * 0.70) };
     });

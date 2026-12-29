@@ -4,15 +4,18 @@ const { z } = require("zod");
 const Waybill = require("../models/Waybill");
 const Conversation = require("../models/Conversation");
 const EscrowTransaction = require("../models/EscrowTransaction");
+const WalletTransaction = require("../models/WalletTransaction");
 const { paystack, flutterwave } = require("../config/payments");
 const { hashOtp } = require("../services/waybillService");
 const { sendPhoneOtp } = require("../services/notificationService");
+const { toMinorUnits } = require("../services/walletService");
+const walletController = require("./walletController");
 
 function appBaseUrl(req) {
   return process.env.FRONTEND_URL || `${req.protocol}://${req.get("host")}`;
 }
 
-async function confirmPayment({ waybillId, provider, providerReference, eventId, metadata }) {
+async function confirmPayment({ waybillId, provider, providerReference, eventId, metadata, amountMinor, paidCurrency }) {
   const session = await mongoose.startSession();
   let result;
   try {
@@ -24,6 +27,9 @@ async function confirmPayment({ waybillId, provider, providerReference, eventId,
       }
       const waybill = await Waybill.findById(waybillId).session(session);
       if (!waybill) throw Object.assign(new Error("Waybill not found"), { statusCode: 404 });
+      if (amountMinor !== toMinorUnits(waybill.amount) || paidCurrency !== waybill.currency) {
+        throw Object.assign(new Error("Verified payment amount or currency does not match the waybill"), { statusCode: 409 });
+      }
       if (waybill.status === "ESCROW_HELD" || waybill.status === "AT_ORIGIN_HUB") {
         result = await EscrowTransaction.findOne({ waybill: waybillId }).session(session);
         return;
@@ -51,6 +57,16 @@ async function confirmPayment({ waybillId, provider, providerReference, eventId,
         webhookEventId: eventId,
         metadata,
         ledgerEntries: [{ account: "ESCROW", direction: "CREDIT", amount: waybill.amount }]
+      }], { session });
+      await WalletTransaction.create([{
+        user: waybill.sender,
+        type: "BOOKING_PAYMENT",
+        reference: `KL-BOOK-${crypto.randomBytes(12).toString("hex")}`,
+        providerReference,
+        waybill: waybill.id,
+        amount: waybill.amount,
+        currency: waybill.currency,
+        state: "COMPLETED"
       }], { session });
       if (waybill.conversation) {
         await Conversation.findByIdAndUpdate(waybill.conversation, { bookingPaid: true }, { session });
@@ -107,30 +123,6 @@ exports.initialize = async (req, res, next) => {
   }
 };
 
-exports.wallet = async (req, res, next) => {
-  try {
-    const ownerFilter = req.user.role === "SENDER"
-      ? { sender: req.user.id }
-      : { transporter: req.user.id };
-    const transactions = await EscrowTransaction.find(ownerFilter)
-      .sort({ createdAt: -1 })
-      .limit(100)
-      .populate("waybill", "publicId status origin destination");
-    res.json({
-      wallet: {
-        balances: req.user.walletBalances || [],
-        unallocatedLegacyBalance: {
-          available: Number(req.user.availableBalance || 0),
-          locked: Number(req.user.lockedBalance || 0)
-        }
-      },
-      transactions
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
 exports.paystackWebhook = async (req, res, next) => {
   try {
     const secret = process.env.PAYSTACK_WEBHOOK_SECRET || process.env.PAYSTACK_SECRET_KEY;
@@ -142,15 +134,27 @@ exports.paystackWebhook = async (req, res, next) => {
       return res.status(401).json({ error: "INVALID_SIGNATURE", message: "Invalid Paystack signature" });
     }
     const event = JSON.parse(req.body.toString("utf8"));
+    if (await walletController.handlePaystackEvent(event)) return res.sendStatus(200);
     if (event.event !== "charge.success") return res.sendStatus(200);
     const waybillId = event.data?.metadata?.waybillId;
     if (!waybillId) return res.status(400).json({ error: "INVALID_METADATA", message: "Waybill metadata missing" });
+    if (!/^[a-f\d]{24}$/i.test(waybillId) || !event.data?.reference) {
+      return res.status(400).json({ error: "INVALID_METADATA", message: "Waybill payment details are invalid" });
+    }
+    const verification = await paystack().get(`/transaction/verify/${encodeURIComponent(event.data.reference)}`);
+    const verified = verification.data?.data;
+    if (verified?.status !== "success" || verified.reference !== event.data.reference ||
+      verified.metadata?.waybillId !== waybillId) {
+      return res.status(409).json({ error: "PAYMENT_NOT_VERIFIED", message: "Paystack transaction verification failed" });
+    }
     await confirmPayment({
       waybillId,
       provider: "PAYSTACK",
-      providerReference: event.data.reference,
-      eventId: event.data.reference,
-      metadata: event.data.metadata
+      providerReference: verified.reference,
+      eventId: verified.reference,
+      metadata: verified.metadata,
+      amountMinor: Number(verified.amount),
+      paidCurrency: verified.currency
     });
     res.sendStatus(200);
   } catch (error) { next(error); }
@@ -174,7 +178,9 @@ exports.flutterwaveWebhook = async (req, res, next) => {
       provider: "FLUTTERWAVE",
       providerReference: String(verified.tx_ref),
       eventId: `FLW-${verified.id}`,
-      metadata: verified.meta
+      metadata: verified.meta,
+      amountMinor: toMinorUnits(Number(verified.amount)),
+      paidCurrency: verified.currency
     });
     res.sendStatus(200);
   } catch (error) { next(error); }

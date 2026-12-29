@@ -29,7 +29,7 @@ router.post("/login", accountRateLimit, authController.login);
 router.post("/phone/verify", phoneVerificationRateLimit, phoneVerification, authController.verifyPhone);
 router.post("/phone/resend", phoneVerificationRateLimit, phoneVerification, authController.resendPhoneOtp);
 router.post("/phone/change", phoneVerificationRateLimit, phoneVerification, authController.changeUnverifiedPhone);
-router.get("/me", auth, authController.me);
+router.get("/me", auth.allowUnverifiedPhone, authController.me);
 router.patch("/password", auth, passwordChangeRateLimit, authController.changePassword);
 
 module.exports = router;
